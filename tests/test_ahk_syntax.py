@@ -134,6 +134,26 @@ class AhkSyntaxTests(unittest.TestCase):
             result = self._validate(script)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_delays_parse(self) -> None:
+        # Alone, between text, after a key, beside a form (whose preview shows
+        # the delay as a string) and in a block that is commented out.
+        store = ExpansionStore(
+            sections=["Waits"],
+            expansions=[
+                Expansion("Waits", "^+l", "{AHK_KEY:^+n}{AHK_DELAY:1500}Name{AHK_KEY:Enter}", hotkey=True),
+                Expansion("Waits", ";only", "{AHK_DELAY:1}"),
+                Expansion("Waits", ";text", "a -- b{AHK_DELAY:30000}c"),
+                Expansion("Waits", ";form", "{AHK_INPUT:n|Name|Name|}{AHK_DELAY:500}!"),
+                Expansion("Waits", ";off", "a{AHK_DELAY:500}b", enabled=False),
+            ],
+        )
+        with TemporaryDirectory() as temp_dir:
+            script = Path(temp_dir) / "delays.ahk"
+            generate_ahk(store, script, backup=False)
+
+            result = self._validate(script)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_static_only_script_parses(self) -> None:
         store = ExpansionStore(
             sections=["General"],

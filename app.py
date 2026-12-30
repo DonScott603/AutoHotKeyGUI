@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -66,6 +67,7 @@ from ahk_manager import (
     DEFAULT_JSON,
     BACKUP_RETENTION_LIMIT,
     DEFAULT_SETTINGS,
+    MAX_DELAY_MS,
     AppSettings,
     Expansion,
     ExpansionStore,
@@ -291,6 +293,12 @@ as Ctrl+Shift+N, Shift+Tab or F5. So an expansion can press Ctrl+Shift+N, type
 a name and press Enter:
 <code>{{AHK_KEY:^+n}}Sample Name{{AHK_KEY:Enter}}</code>. Each key press is
 followed by a short pause so the application can keep up.</li>
+<li><code>{{AHK_DELAY:...}}</code> waits before carrying on, for when that short
+pause is not enough, such as a shortcut that opens a window. <b>Delay</b> asks
+for the time in seconds, up to {MAX_DELAY_MS // 1000}; the placeholder holds
+milliseconds, so <code>{{AHK_DELAY:1500}}</code> waits 1.5 seconds. Leave the
+keyboard and mouse alone while it waits: the rest is typed into whichever window
+is active by then.</li>
 <li><code>{{AHK_IMAGE:...}}</code> pastes an image from a file.</li>
 <li><code>{{VAR:name}}</code> and <code>{{TPL:name}}</code> pull in a variable
 or a template.</li>
@@ -1057,6 +1065,48 @@ class KeyPressDialog(QDialog):
         super().accept()
 
 
+class DelayDialog(QDialog):
+    """Ask how long the expansion should wait before it carries on."""
+
+    def __init__(self, parent) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Insert Delay")
+        self.choice: str | None = None
+
+        layout = QGridLayout(self)
+        layout.addWidget(QLabel("Wait for"), 0, 0)
+        # Seconds here and milliseconds in the placeholder: people think in the
+        # first, and Sleep takes the second. The range makes a value the
+        # generator would refuse impossible to enter.
+        self.seconds_spin = QDoubleSpinBox()
+        self.seconds_spin.setDecimals(1)
+        self.seconds_spin.setRange(0.1, MAX_DELAY_MS / 1000)
+        self.seconds_spin.setSingleStep(0.1)
+        self.seconds_spin.setValue(0.5)
+        self.seconds_spin.setSuffix(" seconds")
+        self.seconds_spin.setMinimumWidth(160)
+        layout.addWidget(self.seconds_spin, 0, 1)
+        note = QLabel(
+            "The rest of the expansion goes to whichever window is active when "
+            "the wait ends."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note, 1, 0, 1, 2)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons, 2, 0, 1, 2)
+
+    def accept(self) -> None:
+        # Rounded, not truncated: 0.3 * 1000 is not exactly 300 in every case a
+        # float can produce, and int() would turn the shortfall into 299.
+        self.choice = f"{{AHK_DELAY:{round(self.seconds_spin.value() * 1000)}}}"
+        super().accept()
+
+
 class SelectPlaceholderDialog(QDialog):
     def __init__(self, parent) -> None:
         super().__init__(parent)
@@ -1170,7 +1220,8 @@ class LibrarySelectionDialog(QDialog):
 # Laid out two to a row, so the order here is the order down the grid. The
 # key presses sit together -- Tab and Enter on a row of their own, Key Combo
 # straight after them -- rather than any of them sharing a row with Image,
-# which is a different kind of thing entirely.
+# which is a different kind of thing entirely. Delay sits beside Key Combo
+# because waiting out what a shortcut set off is what it is mostly for.
 INSERTION_ACTIONS = (
     ("Date/Time", "insert_date_time"),
     ("Input Box", "insert_input_box"),
@@ -1179,6 +1230,7 @@ INSERTION_ACTIONS = (
     ("Tab", "insert_tab"),
     ("Enter", "insert_enter"),
     ("Key Combo", "insert_key_combination"),
+    ("Delay", "insert_delay"),
     ("Variable", "insert_variable"),
     ("Template", "insert_template"),
 )
@@ -2642,6 +2694,11 @@ class ExpansionApp(QMainWindow):
 
     def insert_key_combination(self, target: QPlainTextEdit | None = None) -> None:
         dialog = KeyPressDialog(self)
+        if dialog.exec() and dialog.choice:
+            self.insert_snippet(dialog.choice, target)
+
+    def insert_delay(self, target: QPlainTextEdit | None = None) -> None:
+        dialog = DelayDialog(self)
         if dialog.exec() and dialog.choice:
             self.insert_snippet(dialog.choice, target)
 

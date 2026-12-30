@@ -558,8 +558,13 @@ TEMPLATE_MARKER_RE = re.compile(r"^\s*;\s*@tem-template:\s*(?P<json>.*)$")
 # and trigger included -- the same way the two markers above do. Without it a
 # skipped expansion was simply absent from a re-import and quietly lost.
 SKIPPED_MARKER_RE = re.compile(r"^\s*;\s*@tem-skipped:\s*(?P<json>.*)$")
-PLACEHOLDER_RE = re.compile(r"\{(AHK_EXPR|AHK_INPUT|AHK_SELECT|AHK_KEY|AHK_IMAGE|VAR|TPL):([^{}]*)\}")
-PLACEHOLDER_START_RE = re.compile(r"\{(?:AHK_(?:EXPR|INPUT|SELECT|KEY|IMAGE)|VAR|TPL):")
+PLACEHOLDER_RE = re.compile(r"\{(AHK_EXPR|AHK_INPUT|AHK_SELECT|AHK_KEY|AHK_DELAY|AHK_IMAGE|VAR|TPL):([^{}]*)\}")
+PLACEHOLDER_START_RE = re.compile(r"\{(?:AHK_(?:EXPR|INPUT|SELECT|KEY|DELAY|IMAGE)|VAR|TPL):")
+# The longest wait one AHK_DELAY may ask for. Nothing holds the keyboard or the
+# focus while the script sleeps, so whatever the user does meanwhile decides
+# where the rest of the expansion lands; a mistyped extra zero should be
+# reported rather than leave text waiting to arrive minutes later.
+MAX_DELAY_MS = 30_000
 VARIABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 HOTSTRING_OPTIONS = "C"
 # Static auto-replace hotstrings add "T" (Text mode) so the replacement is sent
@@ -698,6 +703,29 @@ def key_press_display(value: str) -> str:
         return _combination_display(normalize_key_press(value))
     except ValueError:
         return value
+
+
+def normalize_delay(value: str) -> str:
+    """The canonical spelling of a delay in milliseconds, or ValueError.
+
+    Whole ASCII digits only: the value lands in Sleep(...) as code rather than
+    inside a string, so anything looser could stop the whole script loading.
+    """
+    text = value.strip()
+    # Leading zeros aside, five digits already exceed the limit, so int() is
+    # never handed a number long enough for Python to refuse with its own error.
+    if re.fullmatch(r"0*[0-9]{1,5}", text) and 1 <= int(text) <= MAX_DELAY_MS:
+        return str(int(text))
+    raise ValueError(
+        f'AHK_DELAY "{text}" is not a delay that can be used: give a whole '
+        f"number of milliseconds from 1 to {MAX_DELAY_MS}, such as 500 for "
+        "half a second."
+    )
+
+
+def delay_display(value: str) -> str:
+    """A delay as the user reads it: "1500" becomes "1.5 s"."""
+    return f"{int(value) / 1000:g} s"
 
 
 def _key_press_send(value: str) -> str:
@@ -1124,7 +1152,8 @@ def _reconstruct_replacement(lines: list[str], open_index: int) -> str | None:
     """Rebuild a replacement template from a generated code block.
 
     Reverses the fixed patterns emitted by ``render_expansion`` for dynamic
-    expansions (literals, AHK_EXPR, AHK_INPUT, AHK_SELECT, AHK_KEY, AHK_IMAGE).
+    expansions (literals, AHK_EXPR, AHK_INPUT, AHK_SELECT, AHK_KEY, AHK_DELAY,
+    AHK_IMAGE).
     Returns None if the block is not in the expected generated form.
     """
     close_index = None
@@ -1222,6 +1251,13 @@ def _reconstruct_replacement(lines: list[str], open_index: int) -> str | None:
             i += 1
             if i < len(body) and body[i].startswith("Sleep("):
                 i += 1
+            continue
+        # Delay: Sleep(...). The pause that belongs to a key press was consumed
+        # with it above, so one still standing here was asked for.
+        delay = re.fullmatch(r"Sleep\((\d+)\)", line)
+        if delay:
+            parts.append(f"{{AHK_DELAY:{delay.group(1)}}}")
+            i += 1
             continue
         # Image paste: if (!TEM_PasteImage("...")) / return
         image = re.fullmatch(r'if \(!TEM_PasteImage\("(.*)"\)\)', line)
@@ -1880,8 +1916,8 @@ def _form_parts_literal(segments: list[str | TemplatePlaceholder]) -> str:
     Literals become strings and prompted placeholders become {var} references
     the preview substitutes as the user types. AHK_EXPR is emitted unquoted so
     it evaluates when the array is built -- the user sees the real date rather
-    than the expression. Key presses and images have no text form, so they show
-    as a bracketed chip standing in for the action.
+    than the expression. Key presses, delays and images have no text form, so
+    they show as a bracketed chip standing in for the action.
     """
     items: list[str] = []
     for segment in segments:
@@ -1894,6 +1930,8 @@ def _form_parts_literal(segments: list[str | TemplatePlaceholder]) -> str:
             items.append(f'Map("var", {_ahk_string(segment.args[0])})')
         elif segment.kind == "AHK_KEY":
             items.append(_ahk_string(f"[{key_press_display(segment.value)}]"))
+        elif segment.kind == "AHK_DELAY":
+            items.append(_ahk_string(f"[wait {delay_display(segment.value)}]"))
         elif segment.kind == "AHK_IMAGE":
             items.append(_ahk_string("[image]"))
     return "[" + ", ".join(items) + "]"
@@ -2045,6 +2083,11 @@ def render_expansion(
             flush_result()
             lines.append(f'    SendEvent("{_key_press_send(segment.value)}")')
             lines.append("    Sleep(100)")
+        elif segment.kind == "AHK_DELAY":
+            # Flushed first, or the text before the delay would be held back
+            # and typed after it along with the rest.
+            flush_result()
+            lines.append(f"    Sleep({segment.value})")
         elif segment.kind == "AHK_IMAGE":
             image_path = segment.value
             flush_result()
@@ -2215,6 +2258,7 @@ PlaceholderSummary = TypedDict(
         "Input boxes": int,
         "List selections": int,
         "Keystrokes": list[str],
+        "Delays": list[str],
         "Images": list[str],
         "Nested templates": list[str],
     },
@@ -2232,6 +2276,7 @@ def collect_placeholder_summary(
         "Input boxes": 0,
         "List selections": 0,
         "Keystrokes": [],
+        "Delays": [],
         "Images": [],
         "Nested templates": [],
     }
@@ -2247,6 +2292,10 @@ def collect_placeholder_summary(
         lines.append(f"- List selections: {found['List selections']}")
     if found["Keystrokes"]:
         lines.append(f"- Keystrokes: {', '.join(dict.fromkeys(found['Keystrokes']))}")
+    if found["Delays"]:
+        # Not deduplicated like the lists around it: two equal waits are twice
+        # the wait, and how long the expansion takes is the point of the line.
+        lines.append(f"- Delays: {', '.join(found['Delays'])}")
     if found["Images"]:
         lines.append(f"- Images: {', '.join(dict.fromkeys(found['Images']))}")
     if found["Nested templates"]:
@@ -2291,6 +2340,8 @@ def _collect_placeholder_summary(
             found["List selections"] += 1
         elif segment.kind == "AHK_KEY":
             found["Keystrokes"].append(key_press_display(segment.value))
+        elif segment.kind == "AHK_DELAY":
+            found["Delays"].append(delay_display(segment.value))
         elif segment.kind == "AHK_IMAGE":
             found["Images"].append(segment.value)
 
@@ -2308,7 +2359,7 @@ def placeholder_to_text(placeholder: TemplatePlaceholder) -> str:
     if placeholder.kind == "AHK_SELECT":
         variable, prompt, title, *options = placeholder.args
         return f"{{AHK_SELECT:{variable}|{prompt}|{title}|{'||'.join(options)}}}"
-    if placeholder.kind in {"AHK_KEY", "AHK_IMAGE", "VAR", "TPL"}:
+    if placeholder.kind in {"AHK_KEY", "AHK_DELAY", "AHK_IMAGE", "VAR", "TPL"}:
         return f"{{{placeholder.kind}:{placeholder.value}}}"
     return f"{{{placeholder.kind}:{placeholder.value}}}"
 
@@ -2440,6 +2491,9 @@ def _parse_placeholder(kind: str, body: str) -> TemplatePlaceholder:
         if not body.strip():
             raise ValueError("AHK_KEY requires a key name.")
         return TemplatePlaceholder(kind, normalize_key_press(body), [])
+
+    if kind == "AHK_DELAY":
+        return TemplatePlaceholder(kind, normalize_delay(body), [])
 
     if kind == "AHK_IMAGE":
         image_path = body.strip()
@@ -3069,12 +3123,15 @@ def _ends_with_key(segments: list[Any]) -> bool:
     """Whether the expansion finishes on a key press.
 
     Trailing empty literals are ignored: they contribute nothing to the output,
-    so a key before one still ends the expansion.
+    so a key before one still ends the expansion. So are trailing delays:
+    waiting after a key does not bring the caret back to where it was.
     """
     for segment in reversed(segments):
         if isinstance(segment, str):
             if segment:
                 return False
+            continue
+        if segment.kind == "AHK_DELAY":
             continue
         return segment.kind == "AHK_KEY"
     return False

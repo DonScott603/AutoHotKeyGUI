@@ -272,6 +272,7 @@ class HelpPageTests(unittest.TestCase):
             "AHK_SELECT",
             "AHK_EXPR",
             "AHK_KEY",
+            "AHK_DELAY",
             "AHK_IMAGE",
             "VAR:name",
             "TPL:name",

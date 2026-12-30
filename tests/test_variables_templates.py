@@ -322,6 +322,7 @@ class VariableTemplateTests(unittest.TestCase):
                 "Tab",
                 "Enter",
                 "Key Combo",
+                "Delay",
                 "Variable",
                 "Template",
             ],

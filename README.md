@@ -262,13 +262,37 @@ is just text, and so is any name that is not a known key, rather than being
 sent as literal text.
 
 Each key press is followed by a 100 ms pause. An application that takes longer
-than that to open a window after a shortcut may miss the text that follows.
+than that to open a window after a shortcut may miss the text that follows; add
+a [delay](#delay) after the key press.
 
 The generated script handles its own key combinations through the keyboard
 hook (`#UseHook`), so a combination an expansion presses never fires another
 expansion that uses the same combination as its trigger.
 
 Any expansion containing `AHK_KEY` is generated as a dynamic multi-line hotstring.
+
+### Delay
+
+Use **Delay** to have the expansion wait before it carries on, and choose how
+long in seconds. The placeholder holds milliseconds:
+
+```text
+{AHK_KEY:^+n}{AHK_DELAY:1500}Sample Name{AHK_KEY:Enter}
+```
+
+This presses Ctrl+Shift+N, waits 1.5 seconds for the window to open, then types
+"Sample Name" and presses Enter. Everything before the delay is sent before the
+wait begins.
+
+A delay is a whole number of milliseconds from 1 to 30000 (30 seconds). Anything
+else is reported when you generate. After a key press it is added to the 100 ms
+pause that key already has.
+
+Nothing holds the keyboard or the active window during the wait. If you click
+into another window, the rest of the expansion is typed there, and anything you
+type yourself can land in the middle of it.
+
+Any expansion containing `AHK_DELAY` is generated as a dynamic multi-line hotstring.
 
 ### Image
 
