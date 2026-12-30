@@ -100,7 +100,20 @@ Run the generated `.ahk` file with AutoHotkey v2, or use the app controls:
 - **Generate & Run AHK** writes the configured file (creating a backup first, as above), stops any already-running instance of that script, then launches it. This is the usual way to apply your changes.
 - **Run AHK** launches the configured generated script without regenerating it.
 
-The app does not kill all AutoHotkey processes globally. Generate & Run AHK only stops AutoHotkey processes whose command line references the configured generated `.ahk` file, so unrelated AutoHotkey scripts are left alone. If process inspection is unavailable, the app warns and launches the configured script without stopping anything.
+The app does not kill all AutoHotkey processes globally. Generate & Run AHK only stops AutoHotkey processes running a `.ahk` file this app generated, so unrelated AutoHotkey scripts are left alone. If process inspection is unavailable, the app warns and launches the configured script without stopping anything.
+
+### UI access
+
+Windows does not let an ordinary program send keys to a window that belongs to a
+more privileged one. Windows Voice Access is an example: it takes the focus as it
+opens, so an expansion's next key press does nothing even though the same keys
+work from the keyboard. Tick **Settings > Run the script with UI access**, then
+press **Generate & Run AHK**, to run the script under AutoHotkey's UI Access
+version, which is allowed to.
+
+It is off by default because it applies to every expansion in the script. It
+needs AutoHotkey v2 installed under Program Files, which is where its installer
+puts the UI Access version when installing for all users.
 
 ## Template insertion helpers
 

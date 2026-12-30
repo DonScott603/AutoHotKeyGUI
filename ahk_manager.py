@@ -55,6 +55,9 @@ class AppSettings:
     # rather than the resolved path keeps a default-configured install working
     # after it is moved.
     backup_directory: str = ""
+    # Off unless asked for: it lets every expansion type into windows more
+    # privileged than this app, not only the one it was turned on for.
+    run_with_ui_access: bool = False
 
     @classmethod
     def load(cls, path: Path, default_ahk_path: Path) -> "AppSettings":
@@ -90,12 +93,17 @@ class AppSettings:
 
         configured_path = str(data.get("generated_ahk_path") or "").strip()
         backup_directory = str(data.get("backup_directory") or "").strip()
-        return cls(configured_path or str(default_ahk_path), backup_directory)
+        return cls(
+            configured_path or str(default_ahk_path),
+            backup_directory,
+            data.get("run_with_ui_access") is True,
+        )
 
     def save(self, path: Path) -> None:
         data = {
             "generated_ahk_path": self.generated_ahk_path,
             "backup_directory": self.backup_directory,
+            "run_with_ui_access": self.run_with_ui_access,
         }
         _atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
@@ -234,6 +242,7 @@ def _collection_field(data: dict[str, Any], key: str, filename: str) -> list[Any
 _FIELD_TYPES = {
     "settings": {
         "generated_ahk_path": "text", "backup_directory": "text",
+        "run_with_ui_access": "bool",
     },
     "expansions": {
         "section": "text", "trigger": "text", "replacement": "text",

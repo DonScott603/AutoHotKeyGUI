@@ -7,6 +7,7 @@ import sys
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import cast
 
 from PySide6.QtCore import (
     QEvent,
@@ -60,6 +61,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import ui_access
 from ahk_manager import (
     AHK_CONFIG_DIR_NAME,
     DEFAULT_AHK,
@@ -347,6 +349,11 @@ starting the new one, including one left running from an earlier script path.
 AutoHotkey scripts this app did not generate are left alone; if any are
 running it says so, and <b>Settings &gt; Running AHK Scripts</b> lists every
 AutoHotkey process so you can stop the ones you choose.</p>
+<p>If an expansion works in most windows but its key presses do nothing in one,
+such as Windows Voice Access, that window may belong to a more privileged
+program. Tick <b>Settings &gt; Run the script with UI access</b> and press
+<b>Generate &amp; Run AHK</b>. Leave it off otherwise: it lets every expansion
+type into such windows.</p>
 <p>Two copies of the same script running at once is worth ruling out first if
 a trigger ever expands twice.</p>
 """
@@ -362,7 +369,14 @@ IMAGE_FILE_FILTER = (
     "All files (*.*)"
 )
 AHK_FILE_FILTER = "AutoHotkey files (*.ahk);;All files (*.*)"
-AHK_PROCESS_NAMES = {"autohotkey.exe", "autohotkey64.exe", "autohotkey32.exe"}
+AHK_PROCESS_NAMES = {
+    "autohotkey.exe",
+    "autohotkey64.exe",
+    "autohotkey32.exe",
+    "autohotkey_uia.exe",
+    "autohotkey64_uia.exe",
+    "autohotkey32_uia.exe",
+}
 
 # Each variable type uses some of the value fields and ignores the rest, so the
 # Variables form shows only the ones that apply and puts one of these notes
@@ -1362,7 +1376,7 @@ class ExpansionApp(QMainWindow):
         self._config_migration = migrate_config_files()
         self.store = self._load_store()
         self.settings = self._load_settings()
-        self.ahk_process: subprocess.Popen | None = None
+        self.ahk_process: subprocess.Popen | ui_access.UiAccessProcess | None = None
         # Every path this app has generated to this session, not just the one
         # configured now. A run used to stop only the script it was about to
         # launch, so changing the path left the script at the old path running
@@ -1532,6 +1546,22 @@ class ExpansionApp(QMainWindow):
         ahk_browse.clicked.connect(self.browse_ahk_path)
         path_row.addWidget(ahk_browse)
         layout.addLayout(path_row)
+
+        self.ui_access_check = QCheckBox("Run the script with UI access")
+        self.ui_access_check.setToolTip(
+            "Lets expansions press keys in windows that belong to more "
+            "privileged programs, such as Windows Voice Access."
+        )
+        self.ui_access_check.setChecked(self.settings.run_with_ui_access)
+        self.ui_access_check.toggled.connect(self.apply_ui_access_change)
+        layout.addWidget(self.ui_access_check)
+        ui_access_note = QLabel(
+            "Only needed when key presses do nothing in a particular window, "
+            "such as Windows Voice Access. It applies to every expansion."
+        )
+        ui_access_note.setObjectName("Muted")
+        ui_access_note.setWordWrap(True)
+        layout.addWidget(ui_access_note)
 
         running_row = QHBoxLayout()
         running_button = QPushButton("Running AHK Scripts...")
@@ -2909,6 +2939,11 @@ class ExpansionApp(QMainWindow):
         self.ahk_path_edit.setText(file_path)
         self.save_settings()
 
+    def apply_ui_access_change(self) -> None:
+        self.save_settings(announce=False)
+        # A running script keeps the privileges it was started with.
+        self.set_status("Press Generate & Run AHK for the UI access change to take effect.")
+
     def save_settings(self, announce: bool = True) -> None:
         """Write settings out as they change.
 
@@ -2926,6 +2961,7 @@ class ExpansionApp(QMainWindow):
         self.ahk_path_edit.setText(self.settings.generated_ahk_path)
         self._remember_owned_ahk_path(self.settings.generated_ahk_path)
         self.settings.backup_directory = self.backup_dir_edit.text().strip()
+        self.settings.run_with_ui_access = self.ui_access_check.isChecked()
         try:
             self.settings.save(SETTINGS_PATH)
         except OSError as exc:
@@ -3326,6 +3362,10 @@ class ExpansionApp(QMainWindow):
         terminated = 0
         inspect_warning = ""
         try:
+            if self.settings.run_with_ui_access:
+                # Looked for before anything is stopped: finding it missing
+                # afterwards would leave the user with no script running.
+                self._find_ui_access_autohotkey()
             terminated = self._terminate_matching_ahk_processes(ahk_path)
             self.ahk_process = self._launch_ahk()
         except ProcessLookupError as exc:
@@ -3381,16 +3421,48 @@ class ExpansionApp(QMainWindow):
             return
 
         try:
+            if not self.settings.run_with_ui_access:
+                self._stop_owned_ui_access_scripts()
             self.ahk_process = self._launch_ahk()
         except ValueError as exc:
             show_error(self, "Run AHK", str(exc))
             return
         self.set_status(f"Running {self.current_ahk_path()}.")
 
-    def _launch_ahk(self) -> subprocess.Popen:
+    def _stop_owned_ui_access_scripts(self) -> None:
+        """Clear the way for an ordinary script to replace a UI Access one.
+
+        #SingleInstance normally does this, but an ordinary script is not
+        allowed to close a more privileged one: both would stay running.
+        """
+        # The window titles are quick to read and the process query is not, so
+        # the query only runs when there is a script of ours to ask about.
+        running = {
+            normalized_path_for_compare(path)
+            for path in ui_access.script_paths_by_pid().values()
+        }
+        if not running & self._owned_ahk_paths:
+            return
+        try:
+            scripts = self._classified_running_scripts()
+        except ProcessLookupError:
+            return
+        for script in scripts:
+            if script.owned and script.name.lower().endswith("_uia.exe"):
+                self._stop_process(script.pid)
+
+    def _launch_ahk(self) -> subprocess.Popen | ui_access.UiAccessProcess:
         ahk_path = self.current_ahk_path()
         if not ahk_path.exists():
             raise ValueError(f"{ahk_path} does not exist. Generate the .ahk file first.")
+
+        if self.settings.run_with_ui_access:
+            try:
+                elevated = ui_access.launch(self._find_ui_access_autohotkey(), str(ahk_path))
+            except OSError as exc:
+                raise ValueError(f"Could not launch AutoHotkey with UI access: {exc}") from exc
+            self._remember_owned_ahk_path(ahk_path)
+            return elevated
 
         executable = self._find_autohotkey()
         if executable is None:
@@ -3404,6 +3476,16 @@ class ExpansionApp(QMainWindow):
             raise ValueError(f"Could not launch AutoHotkey: {exc}") from exc
         self._remember_owned_ahk_path(ahk_path)
         return process
+
+    def _find_ui_access_autohotkey(self) -> Path:
+        executable = ui_access.find_executable(self._find_autohotkey())
+        if executable is None:
+            raise ValueError(
+                "The UI Access version of AutoHotkey was not found. Reinstall "
+                "AutoHotkey v2 for all users, or untick Run the script with UI "
+                "access in Settings."
+            )
+        return executable
 
     def _find_autohotkey(self) -> Path | None:
         for name in ("AutoHotkey64.exe", "AutoHotkey.exe"):
@@ -3480,6 +3562,12 @@ class ExpansionApp(QMainWindow):
                 creationflags=_NO_WINDOW,
             )
         except (OSError, subprocess.CalledProcessError) as exc:
+            # taskkill is denied for a script running with UI access. The
+            # helper refuses anything else, so it is safe to try on whatever
+            # taskkill could not stop.
+            executable = ui_access.find_executable(self._find_autohotkey())
+            if executable is not None and ui_access.stop(pid, executable):
+                return 1
             raise ValueError(f"Could not stop matching AutoHotkey process {pid}: {exc}") from exc
         return 1
 
@@ -3530,7 +3618,7 @@ class ExpansionApp(QMainWindow):
             "-Command",
             (
                 "Get-CimInstance Win32_Process "
-                "| Where-Object { $_.Name -match '^AutoHotkey(32|64)?\\.exe$' } "
+                "| Where-Object { $_.Name -match '^AutoHotkey(32|64)?(_UIA)?\\.exe$' } "
                 "| Select-Object ProcessId,Name,CommandLine "
                 "| ConvertTo-Json -Compress"
             ),
@@ -3552,10 +3640,20 @@ class ExpansionApp(QMainWindow):
                 "Could not parse running AutoHotkey process list; launching without stopping any existing script."
             ) from exc
         if isinstance(data, dict):
-            return [data]
-        if isinstance(data, list):
-            return [item for item in data if isinstance(item, dict)]
-        return []
+            data = [data]
+        if not isinstance(data, list):
+            return []
+        processes = [item for item in data if isinstance(item, dict)]
+        if any(not item.get("CommandLine") for item in processes):
+            # Withheld for a script more privileged than this app. Without a
+            # path it would count as someone else's and be left running beside
+            # the new one.
+            paths = ui_access.script_paths_by_pid()
+            for item in processes:
+                path = paths.get(cast(int, item.get("ProcessId")))
+                if path and not item.get("CommandLine"):
+                    item["CommandLine"] = f'"{path}"'
+        return processes
 
     # -- import ------------------------------------------------------------
     def import_ahk(self) -> None:

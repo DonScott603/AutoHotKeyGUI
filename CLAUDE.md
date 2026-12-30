@@ -5,6 +5,7 @@ A PySide6 desktop app that keeps a library of text expansions (`expansions.json`
 ## Layout
 - `ahk_manager.py` -- no Qt. The data model (`Expansion`, `VariableDef`, `TemplateDef`, `ExpansionStore`), JSON load/save, placeholder parsing, script generation (`render_ahk`, `render_expansion`) and `.ahk` import (`import_ahk`, `merge_imported_store`).
 - `app.py` -- the PySide6 GUI (`ExpansionApp`). Keep logic that does not need Qt in `ahk_manager.py`, where it can be tested without a window.
+- `ui_access.py` -- no Qt. Starts, recognises and stops scripts run under AutoHotkey's UI Access build, which the ordinary process calls cannot do.
 - `tests/` -- one file per feature or bug.
 - `AutoHotkeyExpansionManager.spec` -- the PyInstaller build. CI builds the exe on every PR and attaches it to releases.
 
